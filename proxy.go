@@ -74,9 +74,19 @@ type ProxyHttpServer struct {
 	// during MITM proxying. This allows tracking/metrics of client-side TLS failures.
 	// The host parameter is the target host from the CONNECT request.
 	TLSHandshakeErrorHandler func(host string, err error, ctx *ProxyCtx)
-	// h2Server is the HTTP/2 server instance used for MITM.
-	// It is shared across all connections.
-	h2Server *http2.Server
+	// HTTP2Server is the HTTP/2 server used for MITM when AllowHTTP2 is true.
+	// Set it, or its fields (for example MaxConcurrentStreams), before the
+	// proxy serves: all connections share it. NewProxyHttpServer sets it to
+	// &http2.Server{}, and nil also means the defaults.
+	HTTP2Server *http2.Server
+	// HTTP2BaseConfig, if set, is passed to HTTP2Server.ServeConn as
+	// ServeConnOpts.BaseConfig. Use it for ErrorLog. x/net also reads its
+	// ReadTimeout and WriteTimeout as per-stream limits (WriteTimeout resets
+	// any stream older than it, however active), MaxHeaderBytes, ConnState
+	// (called with the MITM'd client conn) and HTTP2, whose non-zero fields
+	// override HTTP2Server; Handler is ignored. Do not pass the server that
+	// serves the proxy.
+	HTTP2BaseConfig *http.Server
 }
 
 func hasPort(s string) bool {
@@ -233,8 +243,8 @@ func NewProxyHttpServer() *ProxyHttpServer {
 		NonproxyHandler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			http.Error(w, "This is a proxy server. Does not respond to non-proxy requests.", http.StatusInternalServerError)
 		}),
-		Tr:       &http.Transport{TLSClientConfig: tlsClientSkipVerify, Proxy: http.ProxyFromEnvironment},
-		h2Server: &http2.Server{},
+		Tr:          &http.Transport{TLSClientConfig: tlsClientSkipVerify, Proxy: http.ProxyFromEnvironment},
+		HTTP2Server: &http2.Server{},
 	}
 	proxy.ConnectDial = dialerFromEnv(&proxy)
 	return &proxy

@@ -111,8 +111,13 @@ func (proxy *ProxyHttpServer) serveH2Mitm(client net.Conn, host string, parentCt
 		scheme = "http"
 	}
 
-	proxy.h2Server.ServeConn(client, &http2.ServeConnOpts{
-		Context: context.Background(),
+	h2Server := proxy.HTTP2Server
+	if h2Server == nil {
+		h2Server = &http2.Server{}
+	}
+	h2Server.ServeConn(client, &http2.ServeConnOpts{
+		Context:    context.Background(),
+		BaseConfig: proxy.HTTP2BaseConfig,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			proxy.handleH2MitmStream(w, r, host, scheme, parentCtx)
 		}),
