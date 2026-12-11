@@ -1,0 +1,89 @@
+# Weekly: merge the newest upstream goproxy release into sync/<tag>, test it
+# and report on it in one issue per release. See TRACEFORCE.md.
+name: traceforce upstream sync
+
+on:
+  schedule:
+    - cron: '17 6 * * 1' # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: traceforce-upstream-sync
+  cancel-in-progress: false
+
+env:
+  GIT_AUTHOR_NAME: github-actions[bot]
+  GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  GIT_COMMITTER_NAME: github-actions[bot]
+  GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+jobs:
+  # In this workflow, upstream's code (its build and tests) runs only in this
+  # job, which has a read-only token.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.sync.outputs.tag }}
+      base_commit: ${{ steps.sync.outputs.base_commit }}
+      build: ${{ steps.sync.outputs.build }}
+      tests: ${{ steps.sync.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: traceforce
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # a cache saved after running upstream's tests could be poisoned
+      - name: Merge and test the newest upstream release
+        id: sync
+        # setup-go sets GOTOOLCHAIN=local; auto lets a release that raises the
+        # go line in go.mod download the Go it needs.
+        run: GOTOOLCHAIN=auto .github/scripts/traceforce-upstream-sync.sh --test
+
+  # Pushes sync/<tag> and writes the issue. Runs no upstream code: it redoes
+  # check's merge (the same commit of traceforce, even if traceforce moved since)
+  # with git and takes the build and test results from check.
+  publish:
+    needs: check
+    if: needs.check.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: traceforce
+          fetch-depth: 0
+      - name: Push the branch and open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_TAG: ${{ needs.check.outputs.tag }}
+          BASE_COMMIT: ${{ needs.check.outputs.base_commit }}
+          BUILD_RESULT: ${{ needs.check.outputs.build }}
+          TEST_RESULT: ${{ needs.check.outputs.tests }}
+        run: .github/scripts/traceforce-upstream-sync.sh --publish
+
+  # GitHub disables scheduled workflows in public repositories after 60 days
+  # without repository activity. Enabling this workflow through the API on
+  # every run may keep it alive; that is undocumented (TRACEFORCE.md). In a
+  # private repository it is a no-op.
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/traceforce-upstream-sync.yml/enable"
