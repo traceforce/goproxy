@@ -201,42 +201,34 @@ func (proxy *ProxyHttpServer) handleH2MitmStream(
 	w.WriteHeader(resp.StatusCode)
 
 	if resp.Body != nil {
+		// Streaming (gRPC/Connect/SSE/chunked): flush headers and each chunk so
+		// they reach the client immediately. Mirrors ReverseProxy.flushInterval
+		// for the streaming decision and the initial flush timer in
+		// ReverseProxy.copyResponse, which releases headers even when the first
+		// body write is delayed. Unlike the stdlib we skip bodiless responses
+		// to avoid forcing chunked framing. A fixed-length response lets the h2
+		// server batch writes for throughput.
+		var dst io.Writer = w
 		if shouldFlushStreaming(resp) {
-			// Streaming (gRPC/Connect/SSE/chunked): flush headers and each chunk so
-			// they reach the client immediately. Mirrors ReverseProxy.flushInterval
-			// for the streaming decision and the initial flush timer in
-			// ReverseProxy.copyResponse, which releases headers even when the first
-			// body write is delayed. Unlike the stdlib we skip bodiless responses
-			// to avoid forcing chunked framing.
-			rc := http.NewResponseController(w)
 			if responseBodyAllowed(r, resp) && resp.Body != http.NoBody {
-				_ = rc.Flush()
+				_ = http.NewResponseController(w).Flush()
 			}
-			buf := make([]byte, 32*1024)
-			for {
-				nr, er := resp.Body.Read(buf)
-				if nr > 0 {
-					if _, ew := w.Write(buf[:nr]); ew != nil {
-						ctx.Warnf("HTTP/2 MITM: error writing response body: %v", ew)
-						break
-					}
-					_ = rc.Flush()
-				}
-				if er != nil {
-					// Mirror net/http/httputil.ReverseProxy.copyBuffer: io.EOF is the
-					// normal end of stream and context.Canceled means the client went
-					// away or cancelled the request, so neither is worth logging.
-					if er != io.EOF && !errors.Is(er, context.Canceled) {
-						ctx.Warnf("HTTP/2 MITM: error reading response body: %v", er)
-					}
-					break
-				}
+			dst = flushWriter{w: w}
+		}
+		_, readErr, writeErr := copyResponseBody(dst, resp.Body)
+		if writeErr != nil {
+			ctx.Warnf("HTTP/2 MITM: error writing response body: %v", writeErr)
+		}
+		if readErr != nil {
+			// The upstream body ended early: reset the stream rather than end
+			// it, so the client does not take a prefix for the whole body.
+			// context.Canceled means the client went away or cancelled the
+			// request, which is not worth logging (as in ReverseProxy).
+			if !errors.Is(readErr, context.Canceled) {
+				ctx.Warnf("HTTP/2 MITM: error reading response body: %v", readErr)
 			}
-		} else {
-			// Fixed-length response: let the h2 server batch writes for throughput.
-			if _, err := io.Copy(w, resp.Body); err != nil {
-				ctx.Warnf("HTTP/2 MITM: error writing response body: %v", err)
-			}
+			abortIncompleteResponse(w, r)
+			return
 		}
 	}
 
@@ -278,4 +270,45 @@ func removeH2HopByHopHeaders(r *http.Request) {
 	r.Header.Del("Proxy-Connection")
 	r.Header.Del("Transfer-Encoding")
 	r.Header.Del("Upgrade")
+}
+
+// copyResponseBody copies an upstream response body to the client, keeping a
+// failure to read the body apart from a failure to write it: only the first
+// means the client is about to get a shorter message than the upstream sent.
+// readErr is never io.EOF.
+func copyResponseBody(dst io.Writer, src io.Reader) (n int64, readErr, writeErr error) {
+	buf := make([]byte, 32*1024)
+	for {
+		nr, er := src.Read(buf)
+		if nr > 0 {
+			nw, ew := dst.Write(buf[:nr])
+			n += int64(nw)
+			if ew == nil && nw != nr {
+				ew = io.ErrShortWrite
+			}
+			if ew != nil {
+				return n, nil, ew
+			}
+		}
+		if er == io.EOF {
+			return n, nil, nil
+		}
+		if er != nil {
+			return n, er, nil
+		}
+	}
+}
+
+// abortIncompleteResponse ends the response without completing it, so the
+// client sees an incomplete message instead of the clean end of a shorter one
+// (on HTTP/2 the stream is reset rather than ended). It flushes first, so the
+// client still gets the head and every byte the upstream sent, then panics
+// with http.ErrAbortHandler, which the server recovers from quietly. Like
+// net/http/httputil.ReverseProxy, it panics only when a server is serving r.
+func abortIncompleteResponse(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Value(http.ServerContextKey) == nil {
+		return
+	}
+	_ = http.NewResponseController(w).Flush()
+	panic(http.ErrAbortHandler)
 }
