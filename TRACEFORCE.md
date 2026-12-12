@@ -42,8 +42,9 @@ vX.Y.Z` and swaps the source:
 
     replace github.com/elazarl/goproxy => github.com/traceforce/goproxy vX.Y.Z-tf.N
 
-Scout sets `GOPRIVATE=github.com/traceforce`, so Go fetches this repository with
-git, not through proxy.golang.org.
+Scout's Makefiles and CI set `GOPRIVATE=github.com/traceforce` (set it yourself
+when you run go by hand), so Go fetches this repository with git, not through
+proxy.golang.org.
 
 ## Updating to a new upstream release
 
@@ -66,6 +67,7 @@ move scout to it:
 
     git fetch origin && git tag -m "$tag-tf.1" "$tag-tf.1" origin/traceforce && git push origin "$tag-tf.1"
     # in scout-binary/
+    export GOPRIVATE=github.com/traceforce  # keeps the fork off proxy.golang.org and sum.golang.org
     go mod edit -require=github.com/elazarl/goproxy@$tag -replace=github.com/elazarl/goproxy=github.com/traceforce/goproxy@$tag-tf.1 && go mod tidy
 
 Do not use GitHub's Sync fork button: it merges upstream's `master`, not a
@@ -75,9 +77,10 @@ release.
 
 `v<upstream release>-tf.<n>`. Until scout's main branch pins the fork, a fix
 moves the current tag (`git tag -f`, `git push -f`); scout then needs `go clean
--modcache`, its two `go.sum` lines for the fork deleted and `go mod tidy`.
-After that, never move or delete a pushed tag (Go caches module versions and
-`go.sum` pins them): cut the next `n`.
+-modcache`, its two `go.sum` lines for the fork deleted and
+`GOPRIVATE=github.com/traceforce go mod tidy`. After that, never move or delete
+a pushed tag (Go caches module versions and `go.sum` pins them): cut the next
+`n`.
 
 ## Dropping a patch
 
