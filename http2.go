@@ -111,16 +111,12 @@ func (proxy *ProxyHttpServer) serveH2Mitm(client net.Conn, host string, parentCt
 		scheme = "http"
 	}
 
-	h2Server := proxy.HTTP2Server
-	if h2Server == nil {
-		h2Server = &http2.Server{}
-	}
-	h2Server.ServeConn(client, &http2.ServeConnOpts{
-		Context:    context.Background(),
-		BaseConfig: proxy.HTTP2BaseConfig,
+	proxy.h2Server.ServeConn(client, &http2.ServeConnOpts{
+		Context: context.Background(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			proxy.handleH2MitmStream(w, r, host, scheme, parentCtx)
 		}),
+		BaseConfig: proxy.HTTP2BaseConfig,
 	})
 }
 
@@ -282,45 +278,4 @@ func removeH2HopByHopHeaders(r *http.Request) {
 	r.Header.Del("Proxy-Connection")
 	r.Header.Del("Transfer-Encoding")
 	r.Header.Del("Upgrade")
-}
-
-// copyResponseBody copies an upstream response body to the client, keeping a
-// failure to read the body apart from a failure to write it: only the first
-// means the client is about to get a shorter message than the upstream sent.
-// readErr is never io.EOF.
-func copyResponseBody(dst io.Writer, src io.Reader) (n int64, readErr, writeErr error) {
-	buf := make([]byte, 32*1024)
-	for {
-		nr, er := src.Read(buf)
-		if nr > 0 {
-			nw, ew := dst.Write(buf[:nr])
-			n += int64(nw)
-			if ew == nil && nw != nr {
-				ew = io.ErrShortWrite
-			}
-			if ew != nil {
-				return n, nil, ew
-			}
-		}
-		if er == io.EOF {
-			return n, nil, nil
-		}
-		if er != nil {
-			return n, er, nil
-		}
-	}
-}
-
-// abortIncompleteResponse ends the response without completing it, so the
-// client sees an incomplete message instead of the clean end of a shorter one
-// (on HTTP/2 the stream is reset rather than ended). It flushes first, so the
-// client still gets the head and every byte the upstream sent, then panics
-// with http.ErrAbortHandler, which the server recovers from quietly. Like
-// net/http/httputil.ReverseProxy, it panics only when a server is serving r.
-func abortIncompleteResponse(w http.ResponseWriter, r *http.Request) {
-	if r.Context().Value(http.ServerContextKey) == nil {
-		return
-	}
-	_ = http.NewResponseController(w).Flush()
-	panic(http.ErrAbortHandler)
 }

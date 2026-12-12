@@ -2,12 +2,14 @@ package goproxy_test
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/elazarl/goproxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,17 +33,21 @@ func TestMitmHTTP2AnnouncedTrailerNotSent(t *testing.T) {
 				}
 			}))
 			t.Cleanup(origin.Close)
-			proxySrv := httptest.NewServer(newH2MitmProxy())
+			proxy := goproxy.NewProxyHttpServer()
+			proxy.AllowHTTP2 = true
+			proxy.Tr = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+			proxy.OnRequest().HandleConnect(goproxy.AlwaysMitm)
+			proxySrv := httptest.NewServer(proxy)
 			t.Cleanup(proxySrv.Close)
-			h2conn := dialMitmH2(t, proxySrv.URL, origin.Listener.Addr().String())
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.URL, nil)
 			require.NoError(t, err)
-			resp, err := h2conn.RoundTrip(req)
+			resp, err := createProxyClientH2(t, proxySrv.URL).Do(req)
 			require.NoError(t, err)
 			defer resp.Body.Close()
+			require.Equal(t, 2, resp.ProtoMajor)
 
 			body, err := io.ReadAll(resp.Body)
 			require.NoError(t, err, "the stream did not end")
