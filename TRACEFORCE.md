@@ -26,6 +26,11 @@ upstream's history pushed into it; the few differences are called out below.
    however active), so never pass the proxy's own server. No upstream PR yet;
    the closest upstream issue is the HTTP/2 refactor,
    [elazarl/goproxy#635](https://github.com/elazarl/goproxy/issues/635).
+3. **End the stream when an announced trailer never arrives** (`http2.go`). An
+   upstream that announces a trailer (`Trailer: X-Foo`) and never sends it
+   leaves the key with no values. x/net then waits to write that trailer and
+   never ends the HTTP/2 client's stream, so the request hangs. Now the proxy
+   drops trailer keys with no values. No upstream issue or PR yet.
 
 HTTP/1.1 code is byte-for-byte upstream's. To check, with `vX.Y.Z` the upstream
 release merged last (`v1.9.5` at first):

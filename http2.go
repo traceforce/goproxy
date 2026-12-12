@@ -246,6 +246,13 @@ func (proxy *ProxyHttpServer) handleH2MitmStream(
 		}
 		if len(resp.Trailer) == announcedTrailers {
 			copyHeaders(w.Header(), resp.Trailer, proxy.KeepDestinationHeaders)
+			// An announced trailer the upstream never sent has no values. x/net
+			// would still wait to write it and never end the stream.
+			for k, vs := range resp.Trailer {
+				if len(vs) == 0 {
+					delete(w.Header(), k)
+				}
+			}
 		} else {
 			for k, vs := range resp.Trailer {
 				k = http.TrailerPrefix + k
